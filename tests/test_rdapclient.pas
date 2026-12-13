@@ -131,6 +131,8 @@ type
     procedure TestMaxResponseSize_Boundary;
     procedure TestMaxResponseSize_Unlimited;
     procedure TestQueryDomain_Mock;
+    procedure TestQueryDomain_MockRedirected;
+    procedure TestResolveRedirectTarget;
     procedure TestQueryDomain_BaseURLNormalized;
     procedure TestQueryDomain_BaseURLOverridesBootstrap;
     procedure TestQueryDomain_UsesBootstrapBaseURL;
@@ -1094,8 +1096,54 @@ begin
   AssertEquals('raw JSON returned', FMockJSON, FClient.QueryDomain('example.com'));
   AssertEquals('request URL', 'https://rdap.example.org/domain/example.com',
     FClient.LastURL);
+  AssertFalse('a plain mock answers without redirects', FClient.LastRedirected);
   AssertTrue('status OK', FClient.LastStatus = rqsOK);
   AssertEquals('title', 'example.com', FClient.GetObjectTitle);
+end;
+
+// SetupMockRedirected simulates a redirect chain on the replayed response:
+// LastRedirected comes back true and LastURL reports the final address -
+// the shape wdmd needs to tell the redirector's own 404 from the
+// authoritative server's 404.
+procedure TTestRDAPClient.TestQueryDomain_MockRedirected;
+begin
+  FClient.BaseURL := 'https://rdap.org';
+  FClient.SetupMockRedirected(FMockJSON, 200,
+    'https://rdap.verisign.com/com/v1/domain/example.com');
+  AssertEquals('raw JSON returned', FMockJSON, FClient.QueryDomain('example.com'));
+  AssertTrue('redirected flag up', FClient.LastRedirected);
+  AssertEquals('LastURL is the simulated final address',
+    'https://rdap.verisign.com/com/v1/domain/example.com', FClient.LastURL);
+  AssertTrue('status OK', FClient.LastStatus = rqsOK);
+
+  // A plain SetupMock resets the simulation for the next query.
+  FClient.SetupMock(FMockJSON);
+  FClient.QueryDomain('example.com');
+  AssertFalse('simulation reset by plain SetupMock', FClient.LastRedirected);
+  AssertEquals('LastURL back to the requested URL',
+    'https://rdap.org/domain/example.com', FClient.LastURL);
+end;
+
+// The direct-path redirect rule, pinned as a pure function: absolute
+// Location as-is, relative resolved against the URL it was served from,
+// unresolvable stays raw.
+procedure TTestRDAPClient.TestResolveRedirectTarget;
+begin
+  AssertEquals('absolute as-is',
+    'https://rdap.verisign.com/com/v1/domain/x',
+    ResolveRedirectTarget('https://rdap.org/domain/x',
+      'https://rdap.verisign.com/com/v1/domain/x'));
+  AssertEquals('relative resolved against the source',
+    'https://rdap.org/com/v1/domain/x',
+    ResolveRedirectTarget('https://rdap.org/domain/x', '/com/v1/domain/x'));
+  AssertEquals('bare reference resolved',
+    'https://rdap.org/domain/y',
+    ResolveRedirectTarget('https://rdap.org/domain/x', 'y'));
+  // uriparser resolves any relative reference it can, escaping reserved
+  // characters on the way - the caller sees a well-formed URL either way.
+  AssertEquals('relative with a space resolved and escaped',
+    'https://rdap.org/domain/not%20a%20url',
+    ResolveRedirectTarget('https://rdap.org/domain/x', 'not a url'));
 end;
 
 procedure TTestRDAPClient.TestQueryDomain_BaseURLNormalized;
@@ -2039,6 +2087,9 @@ begin
   AssertEquals('one connection used', 1, FStub.Connections);
   AssertTrue('CONNECT target is the request host',
     Pos('127.0.0.1:1', FStub.LastTarget) > 0);
+  AssertFalse('no redirects - the flag stays down', FClient.LastRedirected);
+  AssertEquals('LastURL stays the requested URL',
+    'http://127.0.0.1:1/ip/192.0.2.1', FClient.LastURL);
 end;
 
 procedure TTestProxyClient.TestProxy_429RetryAfter;
@@ -2093,8 +2144,12 @@ begin
   AssertEquals('redirect was a second pass over the wire', 2, FStub.Connections);
   AssertTrue('second pass connects to the redirect target',
     Pos('rdap.moved.example', FStub.LastTarget) > 0);
-  AssertEquals('LastURL stays the requested URL',
-    'http://127.0.0.1:1/ip/192.0.2.1', FClient.LastURL);
+  // The final URL is where the answer actually came from, and the
+  // redirected flag tells the caller the verdict is the authoritative
+  // server's, not the redirector's (e.g. rdap.org 404 handling).
+  AssertEquals('LastURL is the redirect target',
+    'http://rdap.moved.example/registry/ip/192.0.2.1', FClient.LastURL);
+  AssertTrue('LastRedirected after the 302', FClient.LastRedirected);
 end;
 
 procedure TTestProxyClient.TestProxy_RedirectRelativeLocation_Raises;

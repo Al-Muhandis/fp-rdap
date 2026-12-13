@@ -62,6 +62,14 @@ function DetectQueryType(const AQuery: string): TRDAPQueryType;
   valid key is mangled. QueryAutNum applies this before building the URL,
   like QueryDomain folds U-labels to A-labels. }
 function AutNumToAsplain(const AAutNum: string): string;
+{ The absolute URL a redirect hop lands on: an absolute ADest is taken
+  as-is, a relative reference is resolved against ASrc (the URL the
+  redirect was served from - the same rule TFPHttpClient applies on the
+  direct path; uriparser escapes reserved characters on the way). Pure,
+  exported for tests: the direct-path redirect tracking reuses it, and a
+  caller can tell the redirector's own 404 from the authoritative server's
+  404 by the final host in LastURL. }
+function ResolveRedirectTarget(const ASrc, ADest: string): string;
 
 type
   { TRDAPBootstrap }
@@ -138,10 +146,22 @@ type
     FLastErrorCode: Integer;
     FLastErrorTitle: string;
     FRetryAfter: Integer;
+    { True when the last response was preceded by at least one HTTP
+      redirect (both transports). }
+    FLastRedirected: Boolean;
+    { The redirect hop the direct path is following: OnRedirect fires with
+      the Location possibly still relative, so the hop pair is kept and the
+      final URL is resolved after HTTPMethod returns. }
+    FRedirectSrc: string;
+    FRedirectDest: string;
     procedure ClearLastState;
     procedure InitSSLIfNeeded(const AURL: string);
     procedure ProcessLastResponse;
     procedure ExtractRDAPError;
+    { OnRedirect handler of the direct path (TFPHttpClient): marks the
+      response redirected and remembers the hop pair for the final URL. }
+    procedure HandleRedirect(Sender: TObject; const ASrc: string;
+      var ADest: string);
     // Shared by all Query* methods: builds the URL, performs the request
     // and fills the Last* state.
     function ExecuteQuery(const APath, ABase: string): string;
@@ -195,7 +215,19 @@ type
       the next query (freed in ClearLastState): the pointer is only valid until
       the next Query* call; nil when nothing was parsed. }
     property LastJSON: TJSONData read FLastJSON;
+    { The URL of the last request as finally used: both transports report
+      the address the final response actually came from - a redirect chain
+      ends at the redirect target here, not at the requested URL ('' before
+      the first query, the requested URL on transports that did not
+      redirect). A caller can tell the redirector's own 404 from the
+      authoritative server's 404 by the final host. }
     property LastURL: string read FLastURL;
+    { True when the last response was preceded by at least one HTTP
+      redirect (direct and proxy paths alike): a 404 that a redirect chain
+      delivered is the authoritative server's verdict, while a 404 from the
+      redirector itself (rdap.org: "No RDAP service is available for this
+      resource") is not a proof of the domain being free. }
+    property LastRedirected: Boolean read FLastRedirected;
     property LastHTTPCode: Integer read FLastHTTPCode;
     property LastStatus: TRDAPQueryStatus read FLastStatus;
     // errorCode/title from an RFC 9083 error object in the last response, if any.
@@ -232,6 +264,11 @@ type
     FMockEnabled: Boolean;
     FMockRequests: TStringList;
     FMockHeaders: TStringList; // headers replayed with the canned response
+    { The redirect simulation of SetupMockRedirected: applied while the
+      canned response is produced (ClearLastState has just reset the
+      Last* state). }
+    FMockRedirected: Boolean;
+    FMockFinalURL: string;
     function GetMockRequestCount: Integer;
   protected
     function DoHTTPGetJSON(const AURL, AUserAgent: string): string; override;
@@ -244,6 +281,13 @@ type
       lines ("Name: value"), e.g. ['Retry-After: 120']. }
     procedure SetupMock(const AMockResponse: string; AHTTPCode: Integer;
       const AHeaders: array of string); overload;
+    { Same as SetupMock, but the response reports LastRedirected = True and
+      LastURL = AFinalURL - as if the request had been redirected to
+      AFinalURL before this response arrived. For callers that must tell a
+      redirector's own 404 from the authoritative server's 404. A plain
+      SetupMock resets the simulation. }
+    procedure SetupMockRedirected(const AMockResponse: string;
+      AHTTPCode: Integer; const AFinalURL: string);
     // Makes the next requests raise ERDAPError with the given message,
     // as if the network layer had failed.
     procedure SetupMockError(const AError: string);
@@ -257,7 +301,7 @@ implementation
 
 uses
   StrUtils, fpidn, fphttpclient, jsonparser, opensslsockets, openssl,
-  httpsend, ssl_openssl;
+  httpsend, ssl_openssl, uriparser;
 
 // Single trailing-slash normalization point for base URLs, both the client's
 // BaseURL and the bootstrap URLs: appends the missing '/' before APath.
@@ -1133,7 +1177,38 @@ begin
   FLastErrorCode := 0;
   FLastErrorTitle := '';
   FRetryAfter := 0;
+  FLastRedirected := False;
+  FRedirectSrc := '';
+  FRedirectDest := '';
   FResponseHeaders.Clear;
+end;
+
+procedure TRDAPClient.HandleRedirect(Sender: TObject; const ASrc: string;
+  var ADest: string);
+begin
+  // TFPHttpClient fires this per redirect hop with the raw Location (it may
+  // still be relative): only the hop pair is recorded here - the final URL
+  // is resolved after HTTPMethod returns, with the same rule the client
+  // itself applies (ResolveRedirectTarget).
+  FLastRedirected := True;
+  FRedirectSrc := ASrc;
+  FRedirectDest := ADest;
+end;
+
+// See the interface comment. Pure: the direct-path tracking uses it after
+// HTTPMethod, the proxy path never needs it (relative Location is an
+// ERDAPError there), and the tests pin the rule.
+function ResolveRedirectTarget(const ASrc, ADest: string): string;
+var
+  R: string;
+begin
+  if IsAbsoluteURI(ADest) then
+    Exit(ADest);
+  if ResolveRelativeURI(ASrc, ADest, R) then
+    Exit(R);
+  // uriparser resolves every well-formed relative reference; an
+  // unparseable one stays raw rather than losing the server's bytes.
+  Result := ADest;
 end;
 
 procedure TRDAPClient.InitSSLIfNeeded(const AURL: string);
@@ -1244,6 +1319,11 @@ begin
     C.MaxRedirects := 5;
     C.ConnectTimeout := FConnectTimeout;
     C.IOTimeout := FIOTimeout;
+    // Redirect tracking: the handler records every hop (TFPHttpClient has
+    // no final-URL property), the resolution below turns the last hop into
+    // the address the final response actually came from. objfpc mode:
+    // method pointers are assigned with the @ operator.
+    C.OnRedirect := @HandleRedirect;
 
     C.AddHeader('User-Agent', AUserAgent);
     C.AddHeader('Accept', 'application/rdap+json,*/*');
@@ -1265,6 +1345,10 @@ begin
       FLastHTTPCode := C.ResponseStatusCode;
       SS.Free;
     end;
+    // The last hop pair becomes the final LastURL (LastRedirected was set
+    // by the handler); without redirects LastURL stays the requested URL.
+    if FLastRedirected and (FRedirectDest <> '') then
+      FLastURL := ResolveRedirectTarget(FRedirectSrc, FRedirectDest);
   finally
     C.Free;
   end;
@@ -1358,6 +1442,12 @@ begin
       end;
       Break;
     end;
+
+    // The loop's URL is where the final response actually came from (each
+    // hop advanced it): LastURL reports that address, LastRedirected says
+    // whether hops happened at all - the same contract as the direct path.
+    FLastURL := URL;
+    FLastRedirected := Hop > 0;
 
     // The body was downloaded in full (no mid-read abort like
     // TLimitedResponseStream on the direct path); enforce the limit before
@@ -1572,10 +1662,21 @@ begin
   FMockResponse := AMockResponse;
   FMockHTTPCode := AHTTPCode;
   FMockError := '';
+  // A plain SetupMock replaces the redirect simulation (no redirects).
+  FMockRedirected := False;
+  FMockFinalURL := '';
   FMockHeaders.Clear;
   for I := 0 to High(AHeaders) do
     FMockHeaders.Add(AHeaders[I]);
   FMockEnabled := True;
+end;
+
+procedure TRDAPClientMock.SetupMockRedirected(const AMockResponse: string;
+  AHTTPCode: Integer; const AFinalURL: string);
+begin
+  SetupMock(AMockResponse, AHTTPCode, []);
+  FMockRedirected := True;
+  FMockFinalURL := AFinalURL;
 end;
 
 procedure TRDAPClientMock.SetupMockError(const AError: string);
@@ -1609,9 +1710,16 @@ begin
   else
   begin
     // Same mechanism as the real client: snapshot the headers and let
-    // ProcessLastResponse parse Retry-After from them.
+    // ProcessLastResponse parse Retry-After from them. The redirect
+    // simulation (SetupMockRedirected) applies here, because ClearLastState
+    // has just reset the Last* state for this query.
     FResponseHeaders.Assign(FMockHeaders);
     FLastHTTPCode := FMockHTTPCode;
+    if FMockRedirected then
+    begin
+      FLastRedirected := True;
+      FLastURL := FMockFinalURL;
+    end;
     Result := FMockResponse;
   end;
 end;

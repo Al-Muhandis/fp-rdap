@@ -18,7 +18,10 @@ bootstrap files ([RFC 8524], [RFC 9224], [RFC 9225]).
 - Result statuses: `rqsOK`, `rqsNotFound`, `rqsRateLimited`, `rqsError` + parsing
   of the RDAP error object (`errorCode`/`title`) and the `Retry-After` header.
 - Connection/IO timeouts, User-Agent, redirects, response size limit
-  (`MaxResponseSize`, 10 MB by default, 0 — no limit).
+  (`MaxResponseSize`, 10 MB by default, 0 — no limit). After a query,
+  `LastURL` is the address the final response actually came from and
+  `LastRedirected` says whether redirect hops preceded it — a caller can
+  tell the redirector's own 404 from the authoritative server's 404.
 - SOCKS5 proxy: `ProxyHost`/`ProxyPort`/`ProxyUser`/`ProxyPass` — when `ProxyHost`
   is not empty queries go through the proxy (the transport switches to Synapse
   `THTTPSend`, TLS via the Synapse OpenSSL plugin); when empty — the previous
@@ -180,6 +183,12 @@ rdapcli --proxy=127.0.0.1:9050 example.com   # via a SOCKS5 proxy
   - network-level TLS-over-SOCKS is not covered by unit tests (the loopback
     stub does not speak TLS; the tunnel is transparent, the Synapse plugin is
     trusted).
+- The direct path follows redirects inside TFPHttpClient (`AllowRedirect`,
+  `MaxRedirects` = 5): there is no per-hop visibility, so `LastURL` is
+  reconstructed from the client's redirect events (`OnRedirect`) and the
+  relative-`Location` rule is pinned by the pure `ResolveRedirectTarget`
+  helper. A live HTTP loopback server for the direct path is not part of
+  the suite (the proxy path is covered end-to-end by the SOCKS5 stub).
 
 ## License
 
@@ -188,6 +197,29 @@ MIT — see [LICENSE](LICENSE).
 ## Changelog
 
 Release history — in [CHANGELOG.md](CHANGELOG.md).
+
+### 2026-12-14 — The final URL after redirects (`LastURL`, `LastRedirected`)
+
+- `LastURL` now reports the URL the final response actually came from: on
+  the direct path the TFPHttpClient redirect hops are tracked through a new
+  `OnRedirect` handler (a relative `Location` is resolved by the same rule
+  the client itself applies — pinned as the pure `ResolveRedirectTarget`
+  helper); on the SOCKS5-proxy path the manual redirect loop reports its
+  final URL. Previously `LastURL` stayed the requested URL on both paths.
+- New `LastRedirected` flag: true when the last response was preceded by at
+  least one redirect (both paths). The motivating case: the rdap.org
+  redirector answers 404 itself when a zone has no RDAP service at all
+  ("No RDAP service is available for this resource") — that verdict is the
+  redirector's, not the authoritative server's, and must not be read as
+  "the domain is free"; a 404 delivered through a redirect chain (the flag
+  up) is authoritative. wdmd held every 404 received via rdap.org because
+  the two could not be told apart (6c8fd3b).
+- `TRDAPClientMock.SetupMockRedirected` replays a redirected response
+  (`LastRedirected` up, `LastURL` = the given final address); a plain
+  `SetupMock` resets the simulation.
+- Tests: the pure resolver, the mock simulation and the proxy 302 (final
+  URL + flag) — 85 tests. Behavior change: on a redirected query `LastURL`
+  is the redirect target now, not the requested URL.
 
 ### 2026-11-21 — QueryAutNum folds the AS prefix to the asplain form
 
