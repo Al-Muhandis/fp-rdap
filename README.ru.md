@@ -86,7 +86,7 @@ end;
 ## Тесты
 
 ```bash
-C:\laz-4.8\lazarus\lazbuild.exe --pcp=C:\laz-4.8\config_lazarus tests\rdap_tests.lpi
+C:\lazarus\lazbuild.exe --pcp=:\lazarus\config_lazarus tests\rdap_tests.lpi
 tests\rdap_tests.exe --all --format=plain
 ```
 
@@ -116,7 +116,7 @@ rdap_demo --proxy=127.0.0.1:1080 --proxy-user=u --proxy-pass=p
 библиотеки (без GUI, без интерактивных приглашений, со скриптовыми кодами выхода):
 
 ```bash
-C:\laz-4.8\lazarus\lazbuild.exe --pcp=C:\laz-4.8\config_lazarus cli\rdapcli.lpi
+C:\lazarus\lazbuild.exe --pcp=C:\lazarus\config_lazarus cli\rdapcli.lpi
 ```
 
 Тип запроса определяется автоматически: валидный IPv4/IPv6-адрес → `ip`,
@@ -249,7 +249,7 @@ MIT — см. [LICENSE](LICENSE).
 - Демо: CLI-параметры `--proxy=host:port`, `--proxy-user=`, `--proxy-pass=`
   для ручной проверки с живым прокси.
 - Сборка: команды AGENTS.md/README переключены на инсталляцию
-  `C:\laz-4.8` (`--pcp=C:\laz-4.8\config_lazarus`) — прежний `C:\lazarus`
+  `C:\lazarus` (`--pcp=C:\lazarus\config_lazarus`) — прежний `C:\lazarus`
   неработоспособен, а его конфиг ссылался на несуществующий путь `laz_synapse`.
 - Релизные шаги (версия lpk, `FpRdap.json` DependenciesAsString, запись
   CHANGELOG, тег/CI) — при публикации, как договорились в дорожной карте.

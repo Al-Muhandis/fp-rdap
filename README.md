@@ -91,7 +91,7 @@ To test your own code, use `TRDAPClientMock`: `SetupMock(json, code)`,
 ## Tests
 
 ```bash
-C:\laz-4.8\lazarus\lazbuild.exe --pcp=C:\laz-4.8\config_lazarus tests\rdap_tests.lpi
+C:\lazarus\lazarus\lazbuild.exe --pcp=C:\lazarus\config_lazarus tests\rdap_tests.lpi
 tests\rdap_tests.exe --all --format=plain
 ```
 
@@ -123,7 +123,7 @@ Without `--proxy` the demo goes direct, as before.
 library (no GUI, no interactive prompts, script-friendly exit codes):
 
 ```bash
-C:\laz-4.8\lazarus\lazbuild.exe --pcp=C:\laz-4.8\config_lazarus cli\rdapcli.lpi
+C:\lazarus\lazbuild.exe --pcp=C:\lazarus\config_lazarus cli\rdapcli.lpi
 ```
 
 The query type is detected automatically: a valid IPv4/IPv6 address → `ip`,
@@ -287,8 +287,8 @@ Release history — in [CHANGELOG.md](CHANGELOG.md).
   relative `Location`/user-pass/property defaults; 80 tests in total.
 - Demo: the CLI parameters `--proxy=host:port`, `--proxy-user=`, `--proxy-pass=`
   for manual checks with a live proxy.
-- Build: the AGENTS.md/README commands were switched to the `C:\laz-4.8`
-  installation (`--pcp=C:\laz-4.8\config_lazarus`) — the previous `C:\lazarus`
+- Build: the AGENTS.md/README commands were switched to the `C:\laz-stable`
+  installation (`--pcp=C:\laz-stable\config_lazarus`) — the previous `C:\lazarus`
   is broken, and its config referenced a non-existent `laz_synapse` path.
 - Release steps (the lpk version, `FpRdap.json` DependenciesAsString, a
   CHANGELOG entry, tag/CI) — at publication time, as agreed in the roadmap.
